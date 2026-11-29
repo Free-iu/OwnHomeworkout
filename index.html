@@ -103,6 +103,7 @@ img.pv{max-width:100%;max-height:220px;border-radius:8px;margin-top:8px}
       <p class="mut">Get them free at aistudio.google.com/apikey. Saved only in this browser.</p>
       <label class="mut">Key 1: meal plans and coaching</label><input id="k1" type="password">
       <label class="mut">Key 2: food photo analysis</label><input id="k2" type="password" style="margin-top:6px">
+      <label class="mut" style="display:block;margin-top:6px">Model override (optional, leave empty for automatic)</label><input id="mpref" placeholder="e.g. gemini-3.5-flash-lite">
       <button class="b" id="ksave" style="margin-top:10px">Save keys</button></div>
     <div class="card"><h3>Daily targets</h3><p class="mut">Starting point for 60 kg, 173 cm, age 19, lean bulk. Edit if needed.</p>
       <div class="row"><input id="tk" type="number" placeholder="kcal"><input id="tp" type="number" placeholder="protein g"><input id="tc" type="number" placeholder="carbs g"><input id="tf" type="number" placeholder="fat g"></div>
@@ -262,11 +263,29 @@ function saveDay(){allDays[today]=day;store.days=allDays;persist();}
 function loadTargets(){if(store.targets)T=store.targets;}
 
 /* ---------- Gemini ---------- */
-const MODELS=["gemini-2.5-flash","gemini-flash-latest","gemini-2.5-flash-lite"];
+// Asks Google which Flash models THIS key can use, so renamed or retired models never break the app.
+async function modelsFor(key){
+  const manual=(localStorage.getItem('modelPref')||'').trim();
+  let list=[];
+  try{
+    const c=JSON.parse(localStorage.getItem('modelCache')||'null');
+    if(c&&c.k===key.slice(-6)&&Date.now()-c.t<864e5)list=c.list;
+    else{
+      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(key)}`);
+      const j=await r.json();
+      if(!r.ok)throw new Error((j.error&&j.error.message)||("HTTP "+r.status));
+      const ver=n=>parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/)||[0,0])[1]);
+      list=(j.models||[]).filter(m=>/^models\/gemini-/.test(m.name)&&/flash/.test(m.name)&&(m.supportedGenerationMethods||[]).includes('generateContent')&&!/image|tts|live|audio|embed|robotics|computer|vision|exp|8b/.test(m.name))
+        .map(m=>m.name.replace('models/','')).sort((a,b)=>(/lite/.test(a)-/lite/.test(b))||ver(b)-ver(a)||a.localeCompare(b));
+      localStorage.setItem('modelCache',JSON.stringify({k:key.slice(-6),t:Date.now(),list}));
+    }
+  }catch(e){if(/api key|API_KEY/i.test(e.message))throw e;}
+  return [...new Set([manual,...list.slice(0,4),"gemini-flash-latest"].filter(Boolean))];
+}
 async function gemini(key,parts,json,el){
   if(!key)throw new Error("Add your API key in Settings first, then press Save keys.");
   let last="";
-  for(const model of MODELS){
+  for(const model of await modelsFor(key)){
     const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),45000);
     try{
       if(el)el.textContent=`Asking ${model}...`;
@@ -434,7 +453,7 @@ $('pm').onclick=()=>{viewMonth.setMonth(viewMonth.getMonth()-1);renderCal()};
 $('nm').onclick=()=>{viewMonth.setMonth(viewMonth.getMonth()+1);renderCal()};
 
 /* ---------- Settings ---------- */
-$('ksave').onclick=()=>{localStorage.setItem('k1',$('k1').value.trim());localStorage.setItem('k2',$('k2').value.trim());alert("Keys saved on this device.");};
+$('ksave').onclick=()=>{localStorage.setItem('k1',$('k1').value.trim());localStorage.setItem('k2',$('k2').value.trim());localStorage.setItem('modelPref',$('mpref').value.trim());localStorage.removeItem('modelCache');alert("Keys saved on this device.");};
 $('tsave').onclick=async()=>{
   T={k:+$('tk').value||2500,p:+$('tp').value||125,c:+$('tc').value||330,f:+$('tf').value||70};
   localStorage.setItem('targets',JSON.stringify(T));
@@ -476,7 +495,7 @@ function start(){
   $('login').classList.add('hide');$('app').classList.remove('hide');$('nav').classList.remove('hide');
   $('who').textContent=user;
   loadTargets();loadAll();
-  $('k1').value=k1()||'';$('k2').value=k2()||'';
+  $('k1').value=k1()||'';$('k2').value=k2()||'';$('mpref').value=localStorage.getItem('modelPref')||'';
   $('tk').value=T.k;$('tp').value=T.p;$('tc').value=T.c;$('tf').value=T.f;
   curDay=day.dayIdx!=null&&day.done?day.dayIdx:Object.values(allDays).filter(d=>d.done).length%4;
   renderDays();renderEx();
